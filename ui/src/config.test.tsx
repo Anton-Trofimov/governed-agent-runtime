@@ -95,3 +95,40 @@ it('external availability never bootstraps a session or navigates away from a sa
   expect(window.location.hash).toBe('#demo');
   expect(fetcher.mock.calls.every(([path])=>!String(path).includes('/api/'))).toBe(true);
 });
+
+it('groups the external link with replay and keeps the simulator notice below the actions', async () => {
+  vi.useFakeTimers();
+  window.history.replaceState(null, '', '/#live');
+  let availability = 'available';
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async path => {
+    if (String(path).endsWith('app-config.json')) {
+      return Response.json({mode: 'external-entry', origin: 'https://demo.example'});
+    }
+    if (String(path).endsWith('runs/success.json')) return Response.json(success);
+    if (String(path) === 'https://demo.example/public/status') {
+      return Response.json({provider: 'simulator', availability});
+    }
+    throw Error('Unexpected request');
+  });
+  render(<ConfiguredApp/>);
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  await tick(0);
+  expect(window.location.hash).toBe('#home');
+  const replay = screen.getByRole('button', {name: 'Посмотреть пример'});
+  expect(screen.queryByText('Выберите режим')).toBeNull();
+  await tick(15000);
+  const link = screen.getByRole('link', {name: 'Живой режим'});
+  const actions = replay.parentElement!;
+  expect(actions).toContainElement(link);
+  expect(actions.previousElementSibling).toHaveTextContent('Выберите режим');
+  expect(actions.nextElementSibling).toHaveTextContent('без вызова LLM');
+  expect(link).toHaveAttribute('target', '_blank');
+  expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  expect(link).toHaveAttribute('href', 'https://demo.example/#live');
+  availability = 'busy';
+  await tick(15000);
+  expect(screen.queryByText('Выберите режим')).toBeNull();
+  expect(link).not.toBeInTheDocument();
+  expect(screen.getByText(/Живой режим занят/)).toBeVisible();
+  expect(replay).toBeEnabled();
+});

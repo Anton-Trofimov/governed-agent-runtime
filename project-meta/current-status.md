@@ -3,6 +3,23 @@
 Non-normative handoff. Specifications and recorded evidence remain authoritative.
 This file is not model-visible operational evidence.
 
+## BC-015 direct workspace entry — 2026-12-24
+
+Local UI candidate based on `ef6f7f18ecf37f79633c5498fed3714596988e09`.
+The site groups the live link with replay and places the availability notice
+below both actions. The link opens a separate tab at `/#live`. The interactive
+page skips its chooser and waits for explicit start or restores existing work.
+Availability timing, admission policy and the Python runtime are unchanged.
+
+Three focused checks reproduced the missing link fragment and workspace entry
+before the fix. Verification passed for 34 focused tests within 110 UI tests,
+424 Python tests, Ruff, typecheck/build, recorded export and diff checks.
+Ten offline Chrome cases at 390 and 1440 px covered the link and destination
+separately, using synthetic responses. No navigation commands were submitted.
+
+Both frontends need the change for an end-to-end check. Deployment, real
+cross-origin navigation and external cutoff remain outside this local result.
+
 ## BC-015 acceptance gaps — 2026-11-19
 
 Commit `af2d68c3d6843af5a21d130cf89b7df2f0dbddb4` closes the availability backoff mismatch:

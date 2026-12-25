@@ -3,9 +3,9 @@ import { LiveReport, TerminalCodes } from './LiveReport';
 import { CompactComposer, ReportDialog, revealEvent } from './presentation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ApiError, command, ensureSession, explainError, loadEvents, request, sessionSchema,
-  snapshotSchema, statusSchema, providerLabel, type LiveEvent, type Session, type Snapshot, type ServiceView } from './live';
+  snapshotSchema, statusSchema, providerLabel, type LiveEvent, type Provider, type Session, type Snapshot, type ServiceView } from './live';
 
-type Props={initialState?:ReactNode;onExit:()=>void;renderState:(s:ServiceView,unknown:boolean)=>ReactNode;renderCompact:(s:ServiceView,unknown:boolean)=>ReactNode};
+type Props={statusProvider?:Provider;initialState?:ReactNode;onExit:()=>void;renderState:(s:ServiceView,unknown:boolean)=>ReactNode;renderCompact:(s:ServiceView,unknown:boolean)=>ReactNode};
 const dialogueSuggestions=[
   {label:'Что ты умеешь?',text:'Что ты умеешь?',question:true},
   {label:'Почему сервис нестабилен?',text:'Почему сервис работает нестабильно?',question:true},
@@ -13,7 +13,7 @@ const dialogueSuggestions=[
 ];
 const labels:Record<string,string>={preparing:'Подготовка модели',ready:'Модель загружена. Агент готов к работе',running:'Агент выполняет задачу',
   awaiting_confirmation:'Ожидается решение оператора',stopping:'Останавливается',terminal:'Завершён'};
-export function LiveWorkspace({onExit,renderState,renderCompact,initialState}:Props){
+export function LiveWorkspace({onExit,renderState,renderCompact,initialState,statusProvider}:Props){
   const [session,setSession]=useState<Session>();
   const [snapshot,setSnapshot]=useState<Snapshot>();
   const [events,setEvents]=useState<LiveEvent[]>([]);
@@ -149,6 +149,7 @@ export function LiveWorkspace({onExit,renderState,renderCompact,initialState}:Pr
       await send(command('/api/sessions','prepare'));
     }catch(err){setError(explainError(err));}finally{setBusy(false);}
   }
+  const provider = session?.provider ?? statusProvider;
   const dialogue=session?.dialogue;
   const maxCalls=session?.input_policy?.max_calls??(session?.input_policy?.profile==='preset-only'?4:5);
   const thinking=dialogue?.state==='thinking';
@@ -205,8 +206,11 @@ export function LiveWorkspace({onExit,renderState,renderCompact,initialState}:Pr
       {serviceView?renderState(serviceView,unknown):initialState??<section className="state"><h2>Состояние системы</h2><p>{session?.preparation_error?.code==='READY_EXPIRED'?'Резерв сценария завершён. Начните заново, чтобы получить новое состояние.':'Получаем исходное состояние сценария…'}</p></section>}
       <section className="chat" ref={chat} aria-label="Интерактивный диалог">
         {serviceView&&renderCompact(serviceView,unknown)}
-        <div className={"chat-head"+(phase==='preparing'&&session?.provider?.kind==='ollama'?' preparing-model':'')}><div><h2>Агент управления сервисом</h2><span className="simulator-label">{session?.provider?.kind==='ollama'?<>Локальная LLM<span className="model-separator"> · </span><span className="model-name">{session.provider.model_name}</span></>:providerLabel(session?.provider)}</span><div className="agent-controls"><AgentStatus phase={expired?'expired':phase} label={statusLabel} compactLabel={expired?'Время истекло':thinking?'Отвечает':session?.provider?.kind==='simulator'?undefined:({preparing:`Подготовка модели · ${session?.provider?.model_name??''}`,ready:'Агент готов',running:'Выполняется',awaiting_confirmation:'Ожидается решение'} as Record<string,string>)[phase]} hint={phase==='preparing'&&session?.provider?.kind!=='simulator'?'Первый запуск может занять несколько минут':undefined} since={events.filter(e=>e.event_kind==='model_status_changed'&&e.payload.model_status==='inference').at(-1)?.occurred_at}/>{session?.reservation&&dialogue&&<button className="live-stop" title="Завершить начальный диалог" aria-label="Завершить начальный диалог" disabled={!connected||busy||!!pending.current||dialogue.state==='terminal'} onClick={()=>void send(command('/api/session/release','release',{reservation_id:session.reservation!.reservation_id}))}>■</button>}{active&&<button className="live-stop" title="Остановить выполнение" aria-label="Остановить выполнение" disabled={!connected||busy||snapshot.stop_requested||!!pending.current} onClick={()=>void send(command(`/api/runs/${snapshot.run_id}/stop`,'stop'))}>■</button>}</div></div></div>
+        <div className={"chat-head"+(phase==='preparing'&&session?.provider?.kind==='ollama'?' preparing-model':'')}><div><h2>Агент управления сервисом</h2><span className="simulator-label">{provider?.kind==='ollama'?<>Локальная LLM<span className="model-separator"> · </span><span className="model-name">{provider.model_name}</span></>:providerLabel(provider)}</span><div className="agent-controls"><AgentStatus phase={expired?'expired':phase} label={statusLabel} compactLabel={expired?'Время истекло':thinking?'Отвечает':session?.provider?.kind==='simulator'?undefined:({preparing:`Подготовка модели · ${session?.provider?.model_name??''}`,ready:'Агент готов',running:'Выполняется',awaiting_confirmation:'Ожидается решение'} as Record<string,string>)[phase]} hint={phase==='preparing'&&session?.provider?.kind!=='simulator'?'Первый запуск может занять несколько минут':undefined} since={events.filter(e=>e.event_kind==='model_status_changed'&&e.payload.model_status==='inference').at(-1)?.occurred_at}/>{session?.reservation&&dialogue&&<button className="live-stop" title="Завершить начальный диалог" aria-label="Завершить начальный диалог" disabled={!connected||busy||!!pending.current||dialogue.state==='terminal'} onClick={()=>void send(command('/api/session/release','release',{reservation_id:session.reservation!.reservation_id}))}>■</button>}{active&&<button className="live-stop" title="Остановить выполнение" aria-label="Остановить выполнение" disabled={!connected||busy||snapshot.stop_requested||!!pending.current} onClick={()=>void send(command(`/api/runs/${snapshot.run_id}/stop`,'stop'))}>■</button>}</div></div></div>
         <div className="messages" ref={messages} aria-label="События интерактивного диалога">
+          {connected && availability === 'available' && provider?.kind === 'simulator' &&
+            !snapshot && !session?.reservation && !session?.preparation_error && !dialogue && !notice &&
+            <p className="empty-dialog">Нажмите «Начать живой сценарий», затем выберите запрос. Имитатор отвечает без вызова LLM.</p>}
           {dialogue?.messages.map(message=><article key={message.id} className={message.actor==='operator'?'user-message':'agent-message'}><div className="author"><span className="actor-label">{message.actor==='operator'?'Оператор':session?.provider?.kind==='simulator'?'Агент · имитатор':'Агент'}</span> · <time dateTime={message.occurred_at}>{new Date(message.occurred_at).toLocaleString('ru-RU')}</time></div><p>{message.text}</p></article>)}
           {dialogue?.state==='terminal'&&<p role="status">{session?.preparation_error?.message??'Начальный диалог завершён. Выполнение не начато.'}</p>}
           {currentEvents.filter(e=>!(dialogue?.state==='admitted'&&e.event_kind==='goal_accepted')).filter(e=>['goal_accepted','proposal_recorded','operator_decision','confirmation_requested'].includes(e.event_kind)).map(e=>{

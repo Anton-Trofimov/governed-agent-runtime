@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { App } from './App';
 import success from '../public/runs/success.json';
 const time='2026-10-22T12:00:00Z';
@@ -116,4 +116,63 @@ it('shows the earlier absolute dialogue deadline without renewing it on navigati
  fireEvent.click(screen.getByRole('button',{name:'К началу'}));
  expect(await screen.findByLabelText('Ваш запуск')).toHaveTextContent('На обращение: 60 сек.');
  expect(mutations(fetcher)).toHaveLength(0);
+});
+
+it('opens a fresh #live workspace without a session and admits only on explicit start', async () => {
+  window.history.replaceState(null, '', '/#live');
+  vi.stubGlobal('navigator', {locks: {request: async (_: string, fn: () => unknown) => fn()}});
+  const commands: string[] = [];
+  let hasSession = false;
+  const fetcher = vi.fn(async (path: string, options?: RequestInit) => {
+    if (options?.method === 'POST') {
+      commands.push(JSON.parse(String(options.body)).command);
+      if (path === '/api/session/bootstrap') hasSession = true;
+      return Response.json({});
+    }
+    if (path.includes('/runs/success.json')) return Response.json(success);
+    if (path === '/api/status') return Response.json({
+      kind: 'status', version: 'live.v1', provider: session.provider,
+      availability: 'available', model_status: 'ready', server_time: time,
+    });
+    if (path === '/api/session') return hasSession
+      ? Response.json({...session, current_run_id: null})
+      : Response.json({code: 'SESSION_REQUIRED'}, {status: 401});
+    throw Error('Unexpected request');
+  });
+  vi.stubGlobal('fetch', fetcher);
+  const first = render(<App mode="live-enabled"/>);
+  const dialog = screen.getByRole('region', {name: 'Интерактивный диалог'});
+  expect(screen.queryByText('Выберите режим')).toBeNull();
+  await screen.findByText('Тестовый сценарий · имитатор модели');
+  expect(dialog).toHaveTextContent('имитатор модели');
+  expect(window.history.state.garScreen).toBe('live');
+  expect(commands).toEqual([]);
+  first.unmount();
+  render(<App mode="live-enabled"/>);
+  await screen.findByText('Тестовый сценарий · имитатор модели');
+  await screen.findByText(/затем выберите запрос/);
+  expect(commands).toEqual([]);
+  fireEvent.click(screen.getByRole('button', {name: 'Начать живой сценарий'}));
+  await waitFor(() => expect(commands).toEqual(['bootstrap', 'prepare']));
+});
+
+it('does not request admission if the link went stale and the slot is busy', async () => {
+  window.history.replaceState(null, '', '/#live');
+  const fetcher = mockBackend({visitor: true});
+  render(<App mode="live-enabled"/>);
+  expect(screen.getByRole('region', {name: 'Интерактивный диалог'})).toBeVisible();
+  await screen.findByRole('alert');
+  expect(screen.getByRole('button', {name: 'Начать живой сценарий'})).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', {name: 'К началу'}));
+  await screen.findByRole('button', {name: 'Посмотреть пример'});
+  expect(window.location.hash).toBe('#home');
+  expect(mutations(fetcher)).toEqual([]);
+});
+
+it('restores an owned confirmation from #live without new commands', async () => {
+  window.history.replaceState(null, '', '/#live');
+  const fetcher = mockBackend();
+  render(<App mode="live-enabled"/>);
+  await screen.findByText('Ожидается решение оператора');
+  expect(mutations(fetcher)).toEqual([]);
 });

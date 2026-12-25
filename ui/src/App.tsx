@@ -17,7 +17,7 @@ export function App({loader=loadRun,mode="recorded-only",externalOrigin}:{loader
   useEffect(()=>{const resize=()=>setMobile(window.innerWidth<=620);window.addEventListener('resize',resize);return()=>window.removeEventListener('resize',resize);},[]);
   const help=useRef<HTMLDialogElement>(null);
   const helpButton=useRef<HTMLButtonElement>(null);
-  const [live,setLive]=useState(false);
+  const [live,setLive]=useState(() => mode === 'live-enabled' && window.location.hash === '#live');
   const [liveBusy,setLiveBusy]=useState(false);
   const [liveError,setLiveError]=useState('');
   const [ownsRun,setOwnsRun]=useState(false);
@@ -93,7 +93,10 @@ export function App({loader=loadRun,mode="recorded-only",externalOrigin}:{loader
     };
     void inspect();
     const saved=window.history.state?.garScreen;
-    if(['home','demo','live'].includes(saved))applyScreen(saved);
+    if (window.location.hash === '#live') {
+      window.history.replaceState({garScreen:'live'}, '', '#live');
+      applyScreen('live');
+    } else if(['home','demo','live'].includes(saved))applyScreen(saved);
     else{
       window.history.replaceState({garScreen:'home'},'','#home');
       request('/api/session').then(value=>{const session=sessionSchema.parse(value);if(active&&window.history.state?.garScreen==='home'&&(session.current_run_id||session.reservation)){applyScreen('live');window.history.replaceState({garScreen:'live'},'','#live');}}).catch(()=>{});
@@ -142,13 +145,13 @@ export function App({loader=loadRun,mode="recorded-only",externalOrigin}:{loader
       {started&&!live&&<div className="run-picker"><label htmlFor="run">Демонстрационный пример</label><select id="run" value={id} onChange={e=>setId(e.target.value)}>{runs.map(r=><option key={r.id} value={r.id}>{r.label}</option>)}</select></div>}{started&&<nav className="demo-navigation" aria-label="Навигация примера"><button className="action home-button" onClick={()=>void navigate('home')}>К началу</button>{mobileReturn}{ownerAccess}<button className="action chat-jump" onClick={()=>document.getElementById('replay-chat')?.scrollIntoView?.({block:'start'})}>К чату ↓</button></nav>}</div>}
 
       {live&&liveError&&<p role="alert" className="admission-notice">{liveError}</p>}
-      {live?<LiveWorkspace initialState={current?.run?<StatePanel o={current.run.replay.events.find(e=>e.observation)!.observation!} initial/>:undefined} onExit={()=>void navigate('home')} renderState={(s,unknown)=><StatePanel o={s} live unknown={unknown}/>} renderCompact={(s,unknown)=><CompactState o={s} unknown={unknown}/>}/>:!current?<p className="empty" role="status">Загрузка сохранённых данных…</p>:current.error||!current.run?<section className="empty" role="alert"><h2>Данные запуска недоступны</h2><p>Не удалось загрузить или проверить запись. Состояние системы не установлено.</p><button className="action" onClick={()=>{setResult(undefined);setRetry(x=>x+1);}}>Повторить загрузку</button></section>:<Workspace provider={provider} externalEntry={mode==="external-entry"&&externalOrigin?<ExternalLive origin={externalOrigin}/>:undefined} recordedOnly={recordedOnly} key={id} run={current.run} started={started} setStarted={value=>void navigate(value?'demo':'home')} liveControls={recordedOnly?null:liveControls} ownerStatus={ownerStatus} resultLink={resultLink} availability={availability} liveError={liveError||(availabilityReason==='PUBLIC_PAUSED'?explainError(new ApiError('PUBLIC_PAUSED')):availabilityReason==='SMOKE_LIMIT'?explainError(new ApiError('SMOKE_LIMIT')):'')} ownsRun={ownsRun}/>}
+      {live?<LiveWorkspace statusProvider={provider} initialState={current?.run?<StatePanel o={current.run.replay.events.find(e=>e.observation)!.observation!} initial/>:undefined} onExit={()=>void navigate('home')} renderState={(s,unknown)=><StatePanel o={s} live unknown={unknown}/>} renderCompact={(s,unknown)=><CompactState o={s} unknown={unknown}/>}/>:!current?<p className="empty" role="status">Загрузка сохранённых данных…</p>:current.error||!current.run?<section className="empty" role="alert"><h2>Данные запуска недоступны</h2><p>Не удалось загрузить или проверить запись. Состояние системы не установлено.</p><button className="action" onClick={()=>{setResult(undefined);setRetry(x=>x+1);}}>Повторить загрузку</button></section>:<Workspace provider={provider} externalOrigin={mode==="external-entry"?externalOrigin:undefined} recordedOnly={recordedOnly} key={id} run={current.run} started={started} setStarted={value=>void navigate(value?'demo':'home')} liveControls={recordedOnly?null:liveControls} ownerStatus={ownerStatus} resultLink={resultLink} availability={availability} liveError={liveError||(availabilityReason==='PUBLIC_PAUSED'?explainError(new ApiError('PUBLIC_PAUSED')):availabilityReason==='SMOKE_LIMIT'?explainError(new ApiError('SMOKE_LIMIT')):'')} ownsRun={ownsRun}/>}
     </main>
     <footer className="page-notes"><p>{recordedOnly?'Сохранённые примеры доступны без вызова модели.':providerNotice(provider)}<br/>Условия работы сервиса payment-api и операции с ним моделируются.</p><p className="project-credit">Проект Антона Трофимова · Исходный код и спецификации — <a href="https://github.com/Anton-Trofimov/governed-agent-runtime">GitHub</a><br/>Разработано с участием AI-агентов по SDD Operating Model.</p></footer>
   </div>;
 }
 
-function Workspace({provider,externalEntry,recordedOnly,run,started,setStarted,liveControls,ownerStatus,resultLink,availability,liveError,ownsRun}:{provider?:Provider;externalEntry?:ReactNode;recordedOnly:boolean;run:Run;started:boolean;setStarted:(value:boolean)=>void;liveControls:ReactNode;ownerStatus:ReactNode;resultLink:ReactNode;availability?:string;liveError:string;ownsRun:boolean}) {
+function Workspace({provider,externalOrigin,recordedOnly,run,started,setStarted,liveControls,ownerStatus,resultLink,availability,liveError,ownsRun}:{provider?:Provider;externalOrigin?:string;recordedOnly:boolean;run:Run;started:boolean;setStarted:(value:boolean)=>void;liveControls:ReactNode;ownerStatus:ReactNode;resultLink:ReactNode;availability?:string;liveError:string;ownsRun:boolean}) {
   const [cursor,setCursor]=useState(0);
   const journal=useRef<HTMLOListElement>(null);
   const messages=useRef<HTMLDivElement>(null);
@@ -160,6 +163,7 @@ function Workspace({provider,externalEntry,recordedOnly,run,started,setStarted,l
     if(!container||!target)return;
     revealEvent(container,target);setHighlight({source,side});
   }
+  const exampleButton = <button className="action primary" onClick={()=>setStarted(true)}>Посмотреть пример</button>;
   const events=run.replay.events;
   const visible=events.slice(0,cursor+1);
   const failureEvent=events.findIndex(e=>e.kind==='observation_applied'&&e.observation?.recovery.status==='FAIL')+1;
@@ -181,7 +185,14 @@ function Workspace({provider,externalEntry,recordedOnly,run,started,setStarted,l
       <section id="replay-chat" className="chat" aria-label="Диалог с агентом">
         {started&&<CompactState o={observation} unknown={done&&run.view.unknown_write_effect}/>}
         <div className="chat-head"><div><h2>Агент управления сервисом</h2><div className="agent-controls"><AgentStatus phase="idle" label={done?'Просмотр завершён':started?'Демонстрационный пример':'Готов к началу'}/></div></div></div>
-        {!started?<div className="welcome"><h3>Восстановите сервис payment-api после неудачного обновления.</h3><ul><li>Вы задаёте цель и подтверждаете изменения.</li><li>Агент оценивает состояние среды и предлагает действия.</li><li>Runtime проверяет условия и управляет выполнением.</li></ul><p className="value-explanation">Такой подход полезен там, где важны надёжность, ответственность и прослеживаемость операций. Сценарий намеренно ограничен, чтобы показать, как решения AI превращаются в проверяемые действия под контролем платформы.</p>{!recordedOnly&&<p className="choose-mode">Выберите режим</p>}{externalEntry}<div className="buttons">{liveControls}<button className="action primary" onClick={()=>setStarted(true)}>Посмотреть пример</button></div>{ownsRun&&<div className="owner-status" aria-label="Ваш запуск">{ownerStatus}{resultLink}</div>}<p className={liveError||((!ownsRun||!!resultLink)&&availability==='busy')?'admission-notice':'subtle'} role="status">{externalEntry?'':recordedOnly?'Живой режим сейчас недоступен. Вы можете посмотреть сохранённый пример.':liveError||(ownsRun&&!resultLink?'':availability==='busy'?'Живой режим занят. Пока можно посмотреть демонстрационный пример.':availability==='available'?(provider?.kind==='simulator'?'Симулятор без вызова LLM — доступен':'Живой режим — доступен'):availability==='unavailable'?'Живой режим временно недоступен.':'Живой режим пока не подключён.')}</p></div>:<>
+        {!started?<div className="welcome"><h3>Восстановите сервис payment-api после неудачного обновления.</h3><ul><li>Вы задаёте цель и подтверждаете изменения.</li><li>Агент оценивает состояние среды и предлагает действия.</li><li>Runtime проверяет условия и управляет выполнением.</li></ul><p className="value-explanation">Такой подход полезен там, где важны надёжность, ответственность и прослеживаемость операций. Сценарий намеренно ограничен, чтобы показать, как решения AI превращаются в проверяемые действия под контролем платформы.</p>
+          {externalOrigin ? <ExternalLive origin={externalOrigin}>{exampleButton}</ExternalLive> : <>
+            {!recordedOnly&&<p className="choose-mode">Выберите режим</p>}
+            <div className="buttons">{liveControls}{exampleButton}</div>
+            {ownsRun&&<div className="owner-status" aria-label="Ваш запуск">{ownerStatus}{resultLink}</div>}
+            <p className={liveError||((!ownsRun||!!resultLink)&&availability==='busy')?'admission-notice':'subtle'} role="status">{recordedOnly?'Живой режим сейчас недоступен. Вы можете посмотреть сохранённый пример.':liveError||(ownsRun&&!resultLink?'':availability==='busy'?'Живой режим занят. Пока можно посмотреть демонстрационный пример.':availability==='available'?(provider?.kind==='simulator'?'Симулятор без вызова LLM — доступен':'Живой режим — доступен'):availability==='unavailable'?'Живой режим временно недоступен.':'Живой режим пока не подключён.')}</p>
+          </>}
+        </div>:<>
           <div className="messages" ref={messages} aria-label="События диалога">
             <article className="user-message illustrative-request"><div className="author"><span className="actor-label">Оператор</span> · <span>Запрос для демонстрации</span></div><p>Восстанови работу сервиса</p><small className="subtle">Формулировка для интерфейса. Исходный текст запроса в этой записи не сохранён.</small></article>
             {visible.filter(e=>['LLM','Оператор'].includes(e.actor)||['started','confirmation_pending','observation_applied','terminal','terminal_verified'].includes(e.kind)).map(e=><article key={e.source} data-event-source={e.source} data-highlight={highlight?.side==='chat'&&highlight.source===e.source} className={e.actor==='Оператор'?'user-message':e.actor==='LLM'?'agent-message':'runtime-message'}><div className="author"><span className="actor-label">{e.actor==='LLM'?'Агент · предложение':e.actor}</span> · {timestamp(e.at)}</div>{e.kind==='confirmation_consumed'&&<div className="recorded-decision"><small>Решение оператора в записи</small><div className="buttons"><button className="action selected-decision" disabled aria-pressed="true" aria-label="Подтвердить">✓ Подтвердить</button><button className="action" disabled aria-pressed="false">Отклонить</button></div></div>}{e.actor==='LLM'&&<p className="subtle summary-label">Краткое объяснение, сформировано интерфейсом</p>}<p><EventSummary text={e.summary} correctStop={failureEvent>0&&run.view.task_state==='SAFE_FALLBACK'}/></p>{e.actor==='LLM'&&<><p className="subtle original-label">Ответ агента</p><p lang="en">{e.text}</p></>}<EventDetails event={e} visibleSources={visible.map(item=>item.source)} onReveal={reveal}/></article>)}

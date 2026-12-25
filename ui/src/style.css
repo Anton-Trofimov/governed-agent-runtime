@@ -616,3 +616,15 @@ body{background:#f7f9fa}
 @media(max-width:620px){#operator-workspace .preset-choices .action{min-height:44px}}
 #operator-workspace .owner-admissions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 20px;background:#edf3f5;border-bottom:1px solid #cad5da;font-size:12px}
 #operator-workspace .owner-admissions small{color:#536e7a}
+
+#operator-workspace .external-live a.action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+#operator-workspace .external-live a.action:hover { text-decoration: underline }
+#operator-workspace .external-live .subtle { margin: 8px 0 0 }
+@media (max-width: 620px) {
+  #operator-workspace .external-live .action { flex: 1 1 100% }
+}

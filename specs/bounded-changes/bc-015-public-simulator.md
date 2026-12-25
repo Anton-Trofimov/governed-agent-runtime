@@ -15,6 +15,20 @@ The new explicit external-entry configuration extends BC-013; recorded-only stil
 makes no backend requests. External-entry keeps recorded playback independent and
 opens the interactive UI on its own HTTPS origin. Sessions/commands stay same-origin.
 
+## Direct workspace entry
+
+The external link opens the configured origin at `/#live` in a separate tab
+with opener and referrer isolation. Show the live workspace immediately on
+a fresh live-enabled visit to this fragment. Keep the root chooser and explicit
+return home. Recorded-only and external-entry must never use a fragment to
+enable session APIs. Ordinary history and existing owner recovery still apply.
+
+Navigation, refresh and status changes allow read-only checks and restoration
+of existing work. Only an explicit start may bootstrap a session or request
+preparation. Keep the simulator label visible before admission and disable
+start while busy, unavailable or disconnected. Preserve existing confirmation
+and command rules.
+
 ## Availability presentation
 
 Configuration is fixed per page load, fails closed, and contains no credentials.

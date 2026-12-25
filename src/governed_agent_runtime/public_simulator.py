@@ -137,6 +137,7 @@ def main():
 if __name__ == '__main__':
     # Keep the service class identical to the HTTP adapter's canonical import.
     # A class defined by python -m in __main__ is a distinct Python type.
-    from governed_agent_runtime.public_simulator import main as module_main
+    # Ruff 0.16.0 flags the PLW0406 exemption as unused, while 0.17.8 requires it.
+    from governed_agent_runtime.public_simulator import main as module_main  # noqa: PLW0406, RUF100
 
     module_main()

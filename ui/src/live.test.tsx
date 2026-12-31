@@ -1,5 +1,5 @@
 import { expect, it, vi, afterEach } from 'vitest';
-import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { LiveWorkspace } from './LiveWorkspace';
 import { mergeEvents, snapshotSchema, command, request, ApiError } from './live';
 
@@ -283,4 +283,50 @@ it('restores terminal results and admission availability after reload without a 
   await waitFor(()=>expect(screen.getByRole('button',{name:'Начать заново'})).toBeEnabled(),{timeout:2200});
   expect(screen.queryByRole('alert')).toBeNull();
   expect(vi.mocked(fetch).mock.calls.every(([,options])=>!options?.body)).toBe(true);
+});
+
+it('keeps the previous anonymous status visible while the next status read is in flight',async()=>{
+  let finish!:(r:Response)=>void;
+  let polls=0;
+  const status=()=>Response.json({kind:'status',version:'live.v1',availability:'available',
+    model_status:'ready',provider:{kind:'simulator',model_name:null},server_time:snapshot.server_time});
+  vi.stubGlobal('fetch',vi.fn(async(path:string)=>{
+    if(path==='/api/session')return Response.json({code:'SESSION_REQUIRED'},{status:401});
+    if(path==='/api/status')return ++polls===1?status():new Promise<Response>(resolve=>{finish=resolve;});
+    throw Error('unexpected request');
+  }));
+  render(<LiveWorkspace statusProvider={{kind:'simulator',model_name:null}} onExit={()=>{}} renderState={()=>null} renderCompact={()=>null}/>);
+  const start=screen.getByRole('button',{name:'Начать живой сценарий'});
+  await waitFor(()=>expect(start).toBeEnabled());
+  await waitFor(()=>expect(polls).toBe(2),{timeout:2200});
+  expect(start).toBeEnabled();
+  expect(screen.getByText(/затем выберите запрос/)).toBeVisible();
+  await act(async()=>finish(status()));
+});
+
+it('waits for the simulator reservation to be ready before offering presets', async()=>{
+  const reservation={reservation_id:'res',phase:'preparing',expires_at:null,service_view:initialView};
+  const session={...sessionBase,current_run_id:null,reservation,model_status:'preparing',
+    input_policy:{profile:'preset-only',choices:[{id:'recover',label:'Восстанови сервис'}]}};
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json(session)));
+  render(<LiveWorkspace onExit={()=>{}} renderState={()=>null} renderCompact={()=>null}/>);
+  await screen.findByText('Подготовка имитатора');
+  expect(screen.queryByRole('button',{name:'Восстанови сервис'})).toBeNull();
+  expect(screen.queryByRole('textbox',{name:'Запрос агенту'})).toBeNull();
+  reservation.phase='ready';
+  session.model_status='ready';
+  await screen.findByRole('button',{name:'Восстанови сервис'},{timeout:2500});
+});
+
+it('reports simulator preparation failure consistently in the banner and dialogue',async()=>{
+  const session={...sessionBase,current_run_id:null,
+    preparation_error:{code:'PREPARATION_FAILED',message:'Не удалось подготовить модель.'},
+    dialogue:{reservation_id:'res',state:'terminal',calls:0,messages:[],
+      absolute_expires_at:null,reason:'PREPARATION_FAILED',run_id:null}};
+  vi.stubGlobal('fetch',vi.fn(async(path:string)=>Response.json(path==='/api/session'?session:{
+    kind:'status',version:'live.v1',availability:'available',model_status:'ready',server_time:snapshot.server_time})));
+  render(<LiveWorkspace onExit={()=>{}} renderState={()=>null} renderCompact={()=>null}/>);
+  expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось подготовить имитатор');
+  expect(screen.queryByText(/подготовить модель/)).toBeNull();
+  expect(screen.queryByRole('textbox',{name:'Запрос агенту'})).toBeNull();
 });

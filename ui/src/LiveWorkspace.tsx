@@ -2,10 +2,10 @@ import { AgentStatus } from './AgentStatus';
 import { LiveReport, TerminalCodes } from './LiveReport';
 import { CompactComposer, ReportDialog, revealEvent } from './presentation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ApiError, command, ensureSession, explainError, loadEvents, request, sessionSchema,
+import { ApiError, prepareEntry, type Entry, command, ensureSession, explainError, loadEvents, request, sessionSchema,
   snapshotSchema, statusSchema, providerLabel, type LiveEvent, type Provider, type Session, type Snapshot, type ServiceView } from './live';
 
-type Props={statusProvider?:Provider;initialState?:ReactNode;onExit:()=>void;renderState:(s:ServiceView,unknown:boolean)=>ReactNode;renderCompact:(s:ServiceView,unknown:boolean)=>ReactNode};
+type Props={entry?:Entry;statusProvider?:Provider;initialState?:ReactNode;onExit:()=>void;renderState:(s:ServiceView,unknown:boolean)=>ReactNode;renderCompact:(s:ServiceView,unknown:boolean)=>ReactNode};
 const dialogueSuggestions=[
   {label:'Что ты умеешь?',text:'Что ты умеешь?',question:true},
   {label:'Почему сервис нестабилен?',text:'Почему сервис работает нестабильно?',question:true},
@@ -13,7 +13,9 @@ const dialogueSuggestions=[
 ];
 const labels:Record<string,string>={preparing:'Подготовка модели',ready:'Модель загружена. Агент готов к работе',running:'Агент выполняет задачу',
   awaiting_confirmation:'Ожидается решение оператора',stopping:'Останавливается',terminal:'Завершён'};
-export function LiveWorkspace({onExit,renderState,renderCompact,initialState,statusProvider}:Props){
+export function LiveWorkspace({entry,onExit,renderState,renderCompact,initialState,statusProvider}:Props){
+  const [entering,setEntering]=useState(!!entry);
+  const [entryError,setEntryError]=useState('');
   const [session,setSession]=useState<Session>();
   const [snapshot,setSnapshot]=useState<Snapshot>();
   const [events,setEvents]=useState<LiveEvent[]>([]);
@@ -52,8 +54,24 @@ export function LiveWorkspace({onExit,renderState,renderCompact,initialState,sta
   }
   useEffect(()=>{if(journal.current&&followJournal.current)journal.current.scrollTop=journal.current.scrollHeight;},[events.length]);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+  // Claim once outside polling. Defer until React's initial effect replay settles.
+  useEffect(()=>{
+    if(!entry)return;
+    const mount=new AbortController();
+    queueMicrotask(async()=>{
+      if(mount.signal.aborted)return;
+      const lifetime=entry();
+      if(lifetime){
+        try{await prepareEntry(AbortSignal.any([mount.signal,lifetime]));}
+        catch(error){if(!mount.signal.aborted&&!lifetime.aborted)setEntryError(explainError(error));}
+      }
+      if(!mount.signal.aborted)setEntering(false);
+    });
+    return ()=>mount.abort();
+  },[entry]);
   // Read-only reconnect never resends a command. A fresh snapshot restores current state.
   useEffect(()=>{
+    if(entering)return;
     let active=true, timer:number, failedAt:number|undefined;
     setTimedOut(false);
     const poll=async()=>{
@@ -79,6 +97,7 @@ export function LiveWorkspace({onExit,renderState,renderCompact,initialState,sta
         reservationRef.current=s.reservation?.reservation_id??null;
         if(s.reservation)lastServiceView.current=s.reservation.service_view;
         setSession(s);setSnapshot(snap);
+        if(s.reservation||snap)setEntryError('');
         if(!s.reservation&&(!snap||snap.phase==='terminal')){
           const status=statusSchema.parse(await request('/api/status'));
           if(!active)return;
@@ -89,8 +108,9 @@ export function LiveWorkspace({onExit,renderState,renderCompact,initialState,sta
         setConnected(true);failedAt=undefined;setConnectionError('');
       }catch(err){
         if(!active)return;
-        setConnected(false);
         if(err instanceof ApiError&&err.code==='SESSION_REQUIRED'){
+          // An anonymous read is expected until admission. Keep the confirmed
+          // status during the second GET instead of flashing a disconnect.
           setSession(undefined);setSnapshot(undefined);
           try{
             const status=statusSchema.parse(await request('/api/status'));
@@ -106,6 +126,7 @@ export function LiveWorkspace({onExit,renderState,renderCompact,initialState,sta
             if(Date.now()-failedAt>=30000){setTimedOut(true);return;}
           }
         }else{
+          setConnected(false);
           failedAt??=Date.now();setConnectionError('Восстанавливаем связь…');
           if(Date.now()-failedAt>=30000){setTimedOut(true);return;}
         }
@@ -114,7 +135,7 @@ export function LiveWorkspace({onExit,renderState,renderCompact,initialState,sta
     };
     void poll();
     return()=>{active=false;window.clearTimeout(timer);};
-  },[retry]);
+  },[retry,entering]);
   useEffect(()=>{
     const update=()=>{
       const deadline=snapshot?.pending_confirmation?.expires_at??session?.reservation?.expires_at;
@@ -141,6 +162,7 @@ export function LiveWorkspace({onExit,renderState,renderCompact,initialState,sta
     }finally{if(mounted.current)setBusy(false);}
   }
   async function prepare(){
+    setEntryError('');
     setBusy(true);setError('');
     try{
       const status=statusSchema.parse(await request('/api/status'));
@@ -149,17 +171,23 @@ export function LiveWorkspace({onExit,renderState,renderCompact,initialState,sta
       await send(command('/api/sessions','prepare'));
     }catch(err){setError(explainError(err));}finally{setBusy(false);}
   }
-  const provider = session?.provider ?? statusProvider;
+  const checking=entering||!!(entry&&!connected&&!connectionError&&!entryError);
+  const provider = session?.provider ?? statusProvider ?? (entry?{kind:'simulator' as const, model_name:null}:undefined);
+  const preparing=provider?.kind==='simulator'&&session?.input_policy?.profile==='preset-only'&&
+    (session.reservation?.phase==='preparing'||session.dialogue?.state==='preparing');
   const dialogue=session?.dialogue;
   const maxCalls=session?.input_policy?.max_calls??(session?.input_policy?.profile==='preset-only'?4:5);
   const thinking=dialogue?.state==='thinking';
   const queued=dialogue?.state==='preparing'&&dialogue.messages.at(-1)?.actor==='operator';
   const phase=snapshot?.phase??(thinking?'running':session?.reservation?.phase??(dialogue?.state==='terminal'?'terminal':''));
-  const statusLabel=thinking?'Агент отвечает':dialogue?.state==='terminal'?(dialogue.reason==='DIALOGUE_EXPIRED'?'Время ожидания истекло':'Начальный диалог завершён'):(session?.preparation_error?.code==='READY_EXPIRED'||snapshot?.terminal?.reason_code==='CONFIRMATION_EXPIRED')?'Время ожидания истекло':
+  const statusLabel=checking?'Проверяем доступность имитатора':thinking?'Агент отвечает':dialogue?.state==='terminal'?(dialogue.reason==='DIALOGUE_EXPIRED'?'Время ожидания истекло':'Начальный диалог завершён'):(session?.preparation_error?.code==='READY_EXPIRED'||snapshot?.terminal?.reason_code==='CONFIRMATION_EXPIRED')?'Время ожидания истекло':
     session?.provider?.kind==='simulator'&&phase==='ready'?'Имитатор готов к работе':
     session?.provider?.kind==='simulator'&&phase==='preparing'?'Подготовка имитатора':labels[phase]??(availability==='busy'?'Живой режим занят':availability==='unavailable'?'Живой режим недоступен':'Готов к началу');
   const expired=dialogue?.reason==='DIALOGUE_EXPIRED'||session?.preparation_error?.code==='READY_EXPIRED'||snapshot?.terminal?.reason_code==='CONFIRMATION_EXPIRED';
-  const notice=connectionError||availabilityNotice||error||session?.preparation_error?.message||'';
+  const failure=session?.preparation_error;
+  const preparationNotice=provider?.kind==='simulator'&&failure?.code.startsWith('PREPARATION_')
+    ?'Не удалось подготовить имитатор. Запрос не отправлен.':'';
+  const notice=connectionError||preparationNotice||availabilityNotice||entryError||error||failure?.message||'';
   const active=snapshot&&snapshot.phase!=='terminal';
   const admission=session?.reservation?.reservation_id??snapshot?.run_id;
   useEffect(()=>{
@@ -184,7 +212,10 @@ export function LiveWorkspace({onExit,renderState,renderCompact,initialState,sta
   const serviceView=snapshot?.service_view??session?.reservation?.service_view??dialogue?.service_view??
     (session?.preparation_error?.code==='READY_EXPIRED'?lastServiceView.current:null);
   const unknown=!!snapshot?.terminal?.runtime_outcome?.unknown_write_effect;
-  const blockedText=availabilityNotice&&!connectionError?availabilityNotice:thinking?'Агент обрабатывает сообщение. Выполнение ещё не начато.':queued?'Запрос принят. Ожидаем готовности модели.':dialogue?.state==='terminal'?'Начальный диалог завершён. Можно посмотреть переписку или начать заново.':session?.preparation_error?.code==='READY_EXPIRED'?'Время ожидания запроса истекло. Начните сценарий заново.':!connected?'Восстанавливаем связь. Отправка временно недоступна.':
+  const blockedText=checking?'Проверяем сессию и доступность имитатора.':
+    preparing&&connected?'Подготовка имитатора. После неё появятся запросы.':
+    entryError&&!connectionError?'Можно вернуться к сохранённому примеру.':
+    availabilityNotice&&!connectionError?availabilityNotice:thinking?'Агент обрабатывает сообщение. Выполнение ещё не начато.':queued?'Запрос принят. Ожидаем готовности модели.':dialogue?.state==='terminal'?'Начальный диалог завершён. Можно посмотреть переписку или начать заново.':session?.preparation_error?.code==='READY_EXPIRED'?'Время ожидания запроса истекло. Начните сценарий заново.':!connected?'Восстанавливаем связь. Отправка временно недоступна.':
     snapshot?.phase==='terminal'?'Запуск завершён. Можно посмотреть результат или начать заново.':
     snapshot?.stop_requested?'Остановка запрошена. Ожидаем завершения текущего шага.':
     pendingConfirmation?'Ожидается ваше решение по действию выше.':
@@ -195,7 +226,7 @@ export function LiveWorkspace({onExit,renderState,renderCompact,initialState,sta
     <div className="task-toolbar live-toolbar"><h1 id="task-heading">Восстановление <span className="desktop-word">сервиса </span><span className="service-name">payment-api</span></h1>
       <nav className="live-navigation" aria-label="Управление сценарием">
       <button className="action" disabled={busy} onClick={onExit}>К началу</button>
-      {!session?.reservation&&!active&&<button className="action primary" disabled={busy||!!pending.current||!connected||availability!=='available'} onClick={()=>void prepare()}>{snapshot||dialogue?.state==='terminal'||session?.preparation_error?.code==='READY_EXPIRED'?'Начать заново':'Начать живой сценарий'}</button>}
+      {!checking&&!session?.reservation&&!active&&<button className="action primary" disabled={busy||!!pending.current||!connected||availability!=='available'} onClick={()=>void prepare()}>{snapshot||dialogue?.state==='terminal'||session?.preparation_error?.code==='READY_EXPIRED'||entryError?'Начать заново':'Начать живой сценарий'}</button>}
       <button className="action chat-jump" onClick={()=>chat.current?.scrollIntoView?.({block:'start'})}>К чату ↓</button>
       {notice&&<p role="alert" className="admission-notice">{notice}</p>}
       {timedOut&&<button className="action" onClick={()=>setRetry(x=>x+1)}>Восстановить связь</button>}
@@ -212,7 +243,7 @@ export function LiveWorkspace({onExit,renderState,renderCompact,initialState,sta
             !snapshot && !session?.reservation && !session?.preparation_error && !dialogue && !notice &&
             <p className="empty-dialog">Нажмите «Начать живой сценарий», затем выберите запрос. Имитатор отвечает без вызова LLM.</p>}
           {dialogue?.messages.map(message=><article key={message.id} className={message.actor==='operator'?'user-message':'agent-message'}><div className="author"><span className="actor-label">{message.actor==='operator'?'Оператор':session?.provider?.kind==='simulator'?'Агент · имитатор':'Агент'}</span> · <time dateTime={message.occurred_at}>{new Date(message.occurred_at).toLocaleString('ru-RU')}</time></div><p>{message.text}</p></article>)}
-          {dialogue?.state==='terminal'&&<p role="status">{session?.preparation_error?.message??'Начальный диалог завершён. Выполнение не начато.'}</p>}
+          {dialogue?.state==='terminal'&&<p role="status">{preparationNotice||failure?.message||'Начальный диалог завершён. Выполнение не начато.'}</p>}
           {currentEvents.filter(e=>!(dialogue?.state==='admitted'&&e.event_kind==='goal_accepted')).filter(e=>['goal_accepted','proposal_recorded','operator_decision','confirmation_requested'].includes(e.event_kind)).map(e=>{
             const decision=e.event_kind==='operator_decision'?e:null;
             const context=decision?events.find(x=>x.event_kind==='confirmation_requested'&&x.payload.confirmation_id===decision.payload.confirmation_id):undefined;
@@ -228,14 +259,14 @@ export function LiveWorkspace({onExit,renderState,renderCompact,initialState,sta
             </article>;
           })}
           {snapshot?.terminal&&<section className="outcome"><h3>{snapshot.terminal.runtime_outcome?.rollback_completed?'Откат завершён':'Выполнение завершено'}</h3><p>{snapshot.terminal.explanation}</p><TerminalCodes terminal={snapshot.terminal}/><ReportDialog><p>{providerLabel(session?.provider)}</p><LiveReport snapshot={snapshot} events={events}/></ReportDialog></section>}
-          {!snapshot&&session?.reservation&&!dialogue?.messages.length&&<p className="empty-dialog">Исходное состояние сервиса доступно в панели состояния. Задайте вопрос или цель агенту.</p>}
+          {!preparing&&!snapshot&&session?.reservation&&!dialogue?.messages.length&&<p className="empty-dialog">Исходное состояние сервиса доступно в панели состояния. Задайте вопрос или цель агенту.</p>}
         </div>
-        {session?.reservation&&!active&&!thinking&&!queued&&dialogue?.state!=='terminal'&&session.input_policy?.profile==='preset-only'?<div className="live-input">
+        {session?.reservation&&!preparing&&!active&&!thinking&&!queued&&dialogue?.state!=='terminal'&&session.input_policy?.profile==='preset-only'?<div className="live-input">
           <div className="composer-heading"><span>Запрос агенту</span></div>
           <div className="live-suggestions preset-choices">{session.input_policy.choices.map(choice=><button type="button" className="action" key={choice.id} disabled={!canSubmit} onClick={()=>void send(command('/api/dialogue','dialogue',{reservation_id:session.reservation!.reservation_id,choice_id:choice.id}))}>{choice.label}</button>)}</div>
           <small>{session.provider?.kind==='simulator'?<strong>Тестовый режим: ответы имитатора заранее заданы. Реальная LLM не вызывается.</strong>:'Готовые запросы для безопасной демонстрации. Ответы и предложения формирует реальная LLM во время запуска.'}</small>
           <div className="compose-actions">{seconds!==undefined&&<small>На отправку: {seconds} сек.</small>}{dialogue&&<small>Обращения: {dialogue.calls}/{maxCalls}</small>}</div>
-        </div>:session?.reservation&&!active&&!thinking&&!queued&&dialogue?.state!=='terminal'?<form className="live-input" onSubmit={e=>{e.preventDefault();if(canSubmit&&goal.trim())void send(dialogue?command('/api/dialogue','dialogue',{reservation_id:session.reservation!.reservation_id,text:goal}):command('/api/runs','start_run',{reservation_id:session.reservation!.reservation_id,goal}));}}>
+        </div>:session?.reservation&&!preparing&&!active&&!thinking&&!queued&&dialogue?.state!=='terminal'?<form className="live-input" onSubmit={e=>{e.preventDefault();if(canSubmit&&goal.trim())void send(dialogue?command('/api/dialogue','dialogue',{reservation_id:session.reservation!.reservation_id,text:goal}):command('/api/runs','start_run',{reservation_id:session.reservation!.reservation_id,goal}));}}>
           <div className="composer-heading"><label htmlFor="live-goal">Запрос агенту</label><div className="live-suggestions">{(dialogue?suggestions:[{label:'Восстанови работу сервиса',text:'Восстанови работу сервиса'},{label:'После обновления сервис работает нестабильно. Восстанови его работу безопасным способом',text:'После обновления сервис работает нестабильно. Восстанови его работу безопасным способом'}]).map(suggestion=><button type="button" className="action" key={suggestion.text} disabled={!canSubmit} onClick={()=>setGoal(suggestion.text)}>{suggestion.label}</button>)}</div></div>
           <textarea ref={input} rows={2} id="live-goal" value={goal} maxLength={2000} disabled={!canSubmit} onChange={e=>setGoal(e.target.value)}/><div className="compose-actions"><button className="action primary" disabled={!canSubmit||!goal.trim()}>Отправить</button>{seconds!==undefined&&<small>На отправку: {seconds} сек.</small>}{dialogue&&<><small>Обращения: {dialogue.calls}/{maxCalls}</small><small className={"dialogue-guidance"+(dialogue.calls===maxCalls-1?" last-call-warning":"")}>{dialogue.calls===maxCalls-1?<><span className="warning-symbol" aria-hidden="true">!</span> Осталось одно обращение</>:"Восстановление начнётся только по вашему запросу."}</small></>}</div>
           {dialogue&&session.provider?.kind==='simulator'&&<small>Имитатор отвечает по фиксированным примерам; понимание произвольного текста здесь не проверяется.</small>}

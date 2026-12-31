@@ -5,13 +5,13 @@ import { AgentStatus } from './AgentStatus';
 import { ReportDialog, revealEvent } from './presentation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { LiveWorkspace } from './LiveWorkspace';
-import { request, statusSchema, sessionSchema, ensureSession, command, ApiError, explainError, snapshotSchema, providerNotice, type Provider, type Session, type Snapshot } from './live';
+import { request, statusSchema, sessionSchema, ensureSession, command, ApiError, explainError, snapshotSchema, providerNotice, type Entry, type Provider, type Session, type Snapshot } from './live';
 import { loadRun, runs, readSelection, saveSelection, type Run, type Observation } from './data';
 
 type Loader = (id: string) => Promise<Run>;
 const timestamp = (value:string) => new Intl.DateTimeFormat('ru-RU', {dateStyle:'short', timeStyle:'medium',timeZone:'Europe/Moscow'}).format(new Date(value))+' МСК';
 
-export function App({loader=loadRun,mode="recorded-only",externalOrigin}:{loader?:Loader;mode?:AppMode;externalOrigin?:string}) {
+export function App({loader=loadRun,mode="recorded-only",externalOrigin,entry}:{entry?:Entry;loader?:Loader;mode?:AppMode;externalOrigin?:string}) {
   const recordedOnly=mode!=="live-enabled";
   const [mobile,setMobile]=useState(()=>window.innerWidth<=620);
   useEffect(()=>{const resize=()=>setMobile(window.innerWidth<=620);window.addEventListener('resize',resize);return()=>window.removeEventListener('resize',resize);},[]);
@@ -28,20 +28,27 @@ export function App({loader=loadRun,mode="recorded-only",externalOrigin}:{loader
   const previousScreen=useRef('home');
   type Screen='home'|'demo'|'live';
   const applyScreen=(screen:Screen)=>{setLive(screen==='live');setStarted(screen==='demo');};
+  async function rememberOwner(){
+    try{
+      const session=sessionSchema.parse(await request('/api/session'));
+      if(!session.reservation&&!session.current_run_id)return;
+      const run=session.current_run_id?snapshotSchema.parse(await request(`/api/runs/${session.current_run_id}`)):undefined;
+      setOwner({session,run,received:Date.now()});
+      setOwnsRun(true);
+      setOwnerConnected(true);
+    }catch(error){
+      if(error instanceof ApiError&&error.code==='SESSION_REQUIRED')return;
+      // Recorded playback stays reachable even if the simulator disappeared.
+      if(!entry)throw error;
+      setOwnerConnected(false);
+    }
+  }
   async function navigate(screen:Screen,push=true){
     if(recordedOnly&&screen==='live'){screen='home';window.history.replaceState({garScreen:'home'},'','#home');}
     if(navigationBusy.current)return;
     navigationBusy.current=true;
     try{
-      if(live&&screen!=='live'){
-        const session=await request('/api/session').then(value=>sessionSchema.parse(value)).catch(error=>{if(error instanceof ApiError&&error.code==='SESSION_REQUIRED')return null;throw error;});
-        if(session?.reservation){
-          setOwner({session,received:Date.now()});setOwnsRun(true);setOwnerConnected(true);
-        }else if(session?.current_run_id){
-          const run=snapshotSchema.parse(await request(`/api/runs/${session.current_run_id}`));
-          setOwner({session,run,received:Date.now()});setOwnsRun(true);setOwnerConnected(true);
-        }
-      }
+      if(live&&screen!=='live')await rememberOwner();
       if(push&&screen!==(live?'live':started?'demo':'home'))window.history.pushState({garScreen:screen},'',`#${screen}`);
       applyScreen(screen);setLiveError('');
     }catch(error){setLiveError(explainError(error));if(!push)window.history.replaceState({garScreen:live?'live':started?'demo':'home'},'',`#${live?'live':started?'demo':'home'}`);}
@@ -130,7 +137,7 @@ export function App({loader=loadRun,mode="recorded-only",externalOrigin}:{loader
   const remaining=ownerConnected&&owner&&deadline!==null?Math.max(0,Math.ceil((deadline-Date.parse(confirmationDeadline?owner.run!.server_time:owner.session.server_time)-Math.max(0,clock-owner.received))/1000)):null;
   const ownerPhase=remaining!==null?` · ${confirmationDeadline?'На решение':'На обращение'}: ${remaining} сек.`:
     owner?.run?.phase==='running'||reservation?.phase==='dialogue'?' · Агент обрабатывает запрос':
-    owner?.run?.phase==='preparing'||reservation?.phase==='preparing'?' · Подготовка модели':
+    owner?.run?.phase==='preparing'||reservation?.phase==='preparing'?(owner?.session.provider?.kind==='simulator'?' · Подготовка имитатора':' · Подготовка модели'):
     owner?.run?.phase==='stopping'||reservation?.phase==='stopping'?' · Выполнение останавливается':'';
   const ownerStatus=ownsRun&&owner?<span>{!ownerConnected?'Уточняем состояние вашего запуска…':terminalOwner?'Запуск завершён':'Вы можете вернуться к запуску'}{ownerConnected?ownerPhase:''}</span>:null;
   const returnButton=<button className="action" onClick={()=>void navigate('live')}>{terminalOwner?'Посмотреть результат':'Вернуться к запуску'}</button>;
@@ -145,7 +152,7 @@ export function App({loader=loadRun,mode="recorded-only",externalOrigin}:{loader
       {started&&!live&&<div className="run-picker"><label htmlFor="run">Демонстрационный пример</label><select id="run" value={id} onChange={e=>setId(e.target.value)}>{runs.map(r=><option key={r.id} value={r.id}>{r.label}</option>)}</select></div>}{started&&<nav className="demo-navigation" aria-label="Навигация примера"><button className="action home-button" onClick={()=>void navigate('home')}>К началу</button>{mobileReturn}{ownerAccess}<button className="action chat-jump" onClick={()=>document.getElementById('replay-chat')?.scrollIntoView?.({block:'start'})}>К чату ↓</button></nav>}</div>}
 
       {live&&liveError&&<p role="alert" className="admission-notice">{liveError}</p>}
-      {live?<LiveWorkspace statusProvider={provider} initialState={current?.run?<StatePanel o={current.run.replay.events.find(e=>e.observation)!.observation!} initial/>:undefined} onExit={()=>void navigate('home')} renderState={(s,unknown)=><StatePanel o={s} live unknown={unknown}/>} renderCompact={(s,unknown)=><CompactState o={s} unknown={unknown}/>}/>:!current?<p className="empty" role="status">Загрузка сохранённых данных…</p>:current.error||!current.run?<section className="empty" role="alert"><h2>Данные запуска недоступны</h2><p>Не удалось загрузить или проверить запись. Состояние системы не установлено.</p><button className="action" onClick={()=>{setResult(undefined);setRetry(x=>x+1);}}>Повторить загрузку</button></section>:<Workspace provider={provider} externalOrigin={mode==="external-entry"?externalOrigin:undefined} recordedOnly={recordedOnly} key={id} run={current.run} started={started} setStarted={value=>void navigate(value?'demo':'home')} liveControls={recordedOnly?null:liveControls} ownerStatus={ownerStatus} resultLink={resultLink} availability={availability} liveError={liveError||(availabilityReason==='PUBLIC_PAUSED'?explainError(new ApiError('PUBLIC_PAUSED')):availabilityReason==='SMOKE_LIMIT'?explainError(new ApiError('SMOKE_LIMIT')):'')} ownsRun={ownsRun}/>}
+      {live?<LiveWorkspace entry={entry} statusProvider={provider} initialState={current?.run?<StatePanel o={current.run.replay.events.find(e=>e.observation)!.observation!} initial/>:undefined} onExit={()=>void navigate('home')} renderState={(s,unknown)=><StatePanel o={s} live unknown={unknown}/>} renderCompact={(s,unknown)=><CompactState o={s} unknown={unknown}/>}/>:!current?<p className="empty" role="status">Загрузка сохранённых данных…</p>:current.error||!current.run?<section className="empty" role="alert"><h2>Данные запуска недоступны</h2><p>Не удалось загрузить или проверить запись. Состояние системы не установлено.</p><button className="action" onClick={()=>{setResult(undefined);setRetry(x=>x+1);}}>Повторить загрузку</button></section>:<Workspace provider={provider} externalOrigin={mode==="external-entry"?externalOrigin:undefined} recordedOnly={recordedOnly} key={id} run={current.run} started={started} setStarted={value=>void navigate(value?'demo':'home')} liveControls={recordedOnly?null:liveControls} ownerStatus={ownerStatus} resultLink={resultLink} availability={availability} liveError={liveError||(availabilityReason==='PUBLIC_PAUSED'?explainError(new ApiError('PUBLIC_PAUSED')):availabilityReason==='SMOKE_LIMIT'?explainError(new ApiError('SMOKE_LIMIT')):'')} ownsRun={ownsRun}/>}
     </main>
     <footer className="page-notes"><p>{recordedOnly?'Сохранённые примеры доступны без вызова модели.':providerNotice(provider)}<br/>Условия работы сервиса payment-api и операции с ним моделируются.</p><p className="project-credit">Проект Антона Трофимова · Исходный код и спецификации — <a href="https://github.com/Anton-Trofimov/governed-agent-runtime">GitHub</a><br/>Разработано с участием AI-агентов по SDD Operating Model.</p></footer>
   </div>;

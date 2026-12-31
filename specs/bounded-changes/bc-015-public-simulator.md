@@ -1,7 +1,7 @@
 # BC-015 — bounded public simulator and external live entry
 
 Status: implementation in progress; no public deployment acceptance.
-Baseline: PR #16 merge `f264bd662363817a733294510b8079c1933dca14`.
+Single-click revision baseline: PR #18 merge `0d7001339c0db34dc41656fab36d6923299dfc68`.
 
 ## Scope and authority
 
@@ -17,17 +17,30 @@ opens the interactive UI on its own HTTPS origin. Sessions/commands stay same-or
 
 ## Direct workspace entry
 
-The external link opens the configured origin at `/#live` in a separate tab
-with opener and referrer isolation. Show the live workspace immediately on
-a fresh live-enabled visit to this fragment. Keep the root chooser and explicit
-return home. Recorded-only and external-entry must never use a fragment to
-enable session APIs. Ordinary history and existing owner recovery still apply.
+The single explicit «Живой режим» action navigates the current tab to the
+simulator workspace. Keep browser Back, the root chooser and recorded replay.
+The site submits only a fresh random UUIDv4 as a form POST to `/enter`.
+This is a document navigation. It grants no API access and selects no preset.
+Require the exact site Origin, runtime Host and user-activated top-level
+navigation metadata. Missing activation can only open a read-only landing.
+Reject malformed input. Never trust a URL, referrer or forwarded header as intent.
 
-Navigation, refresh and status changes allow read-only checks and restoration
-of existing work. Only an explicit start may bootstrap a session or request
-preparation. Keep the simulator label visible before admission and disable
-start while busy, unavailable or disconnected. Preserve existing confirmation
-and command rules.
+The public simulator alone may mark the first document for a click. Retain up
+to 512 IDs for the bounded process lifetime, without eviction. Duplicates and
+capacity exhaustion fall back to ordinary `/#live` entry. Do not set cookies,
+bootstrap or prepare in this handler. Return no-store and no CORS grant.
+The marker is transient, consumed once on a fresh document navigation and
+removed before config loading. Replace the history entry with `/#live`.
+This is a UX signal, not authentication or protection against automated clients.
+
+Only live-enabled mode can use that signal. Under the session bootstrap lock,
+read owned work first, including existing reservations and terminal results.
+Otherwise check simulator availability, bootstrap only if necessary and issue
+one normal same-origin prepare command subject to server admission and existing
+command idempotency. Preserve all operator confirmations. No automatic retries
+after rejected or ambiguous delivery. Direct links, reload, history, polling and
+reconnection only read and restore. Ordinary manual start remains available
+on direct visits when eligible. Keep the recorded example reachable on errors.
 
 ## Availability presentation
 
@@ -45,7 +58,14 @@ These delays follow the first, second and third-or-later consecutive failures,
 independently of the three-failure availability threshold. Any valid successful
 status reply resets failure backoff; the normal next delay is again 15 seconds.
 No response changes replay selection, navigation, session or runtime state.
-The link can become stale between check and click; availability is advisory.
+The status can become stale between check and click; availability is advisory.
+
+In the workspace an anonymous session lookup can return SESSION_REQUIRED on
+every poll. Keep the last confirmed presentation while the status read is
+pending. Only an actual read failure marks the connection lost. Keep the
+simulator label and stable progress visible until preparation settles. Allow
+preset selection only when the simulator is ready. Never send a preset from
+navigation, recovery or a readiness change.
 
 ## Public simulator boundary
 
@@ -54,8 +74,9 @@ Exact public Host/Origin, Secure HttpOnly host-only SameSite=Strict cookie at /a
 Existing POST shape, schemas, ownership, idempotency and confirmation remain required.
 Forwarded headers never determine identity/origin/authorization. Local profile
 continues rejecting forwarded headers. No public admin routes or provider injection.
-Only status permits an exact configured static-site Origin with no credentials;
-all session/command CORS remains forbidden. Status contains only availability and
+Only status permits CORS for the exact configured static-site Origin without credentials.
+The form navigation above is the sole separate cross-origin document POST.
+All session/command CORS remains forbidden. Status contains only availability and
 the simulator label, no session or station details. No wildcard CORS.
 
 Finite PoC defaults: one slot, 20 preparations per process, 1-hour admission window,

@@ -1,3 +1,5 @@
+import { StrictMode } from 'react';
+import { prepareEntry, readEntry } from './live';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { App } from './App';
@@ -64,7 +66,7 @@ it.each(['preparing','ready','dialogue'])('preserves a %s reservation across hom
  expect(mutations(fetcher)).toHaveLength(0);
  expect(screen.getByRole('button',{name:'Вернуться к запуску'})).toBeVisible();
  expect(screen.queryByText('Живой режим занят. Пока можно посмотреть демонстрационный пример.')).toBeNull();
- if(reservationPhase==='preparing')expect(screen.getByLabelText('Ваш запуск')).toHaveTextContent('Подготовка модели');
+ if(reservationPhase==='preparing')expect(screen.getByLabelText('Ваш запуск')).toHaveTextContent('Подготовка имитатора');
  if(reservationPhase==='dialogue')expect(screen.getByLabelText('Ваш запуск')).toHaveTextContent('Агент обрабатывает запрос');
  if(reservationPhase==='ready')expect(screen.getByLabelText('Ваш запуск')).toHaveTextContent('На обращение: 300 сек.');
  fireEvent.click(screen.getByRole('button',{name:'Посмотреть пример'}));
@@ -175,4 +177,106 @@ it('restores an owned confirmation from #live without new commands', async () =>
   render(<App mode="live-enabled"/>);
   await screen.findByText('Ожидается решение оператора');
   expect(mutations(fetcher)).toEqual([]);
+});
+
+it('uses one entry under StrictMode, then restores on remount and history without writes', async()=>{
+  const entry=takeEntry();
+  const commands:string[]=[];
+  let created=false;
+  const fetcher=vi.fn(async(path:string,options?:RequestInit)=>{
+    if(path.includes('/runs/success.json'))return Response.json(success);
+    if(path==='/api/status')return Response.json({kind:'status',version:'live.v1',provider:session.provider,
+      availability:'available',model_status:'ready',server_time:time});
+    if(path==='/api/session')return created?Response.json({...session,current_run_id:null,
+      input_policy:{profile:'preset-only',choices:[]}}):Response.json({code:'SESSION_REQUIRED'},{status:401});
+    commands.push(JSON.parse(String(options?.body)).command);
+    if(path==='/api/session/bootstrap')created=true;
+    if(path==='/api/sessions')throw Error('response lost');
+    return Response.json({});
+  });
+  vi.stubGlobal('fetch',fetcher);
+  const first=render(<StrictMode><App mode="live-enabled" entry={entry}/></StrictMode>);
+  expect(screen.queryByText('Начать живой сценарий')).toBeNull();
+  await waitFor(()=>expect(commands).toEqual(['bootstrap','prepare']));
+  await screen.findByText(/Состояние команды пока неизвестно/);
+  first.unmount();
+  render(<App mode="live-enabled" entry={entry}/>);
+  await screen.findByText(/затем выберите запрос/);
+  expect(commands).toEqual(['bootstrap','prepare']);
+});
+
+function takeEntry(){
+  window.history.replaceState(null,'','/enter');
+  const marker=document.createElement('meta');
+  marker.name='gar-entry';
+  marker.content='once';
+  document.head.append(marker);
+  vi.stubGlobal('navigator',{locks:{request:async(_:string,fn:()=>unknown)=>fn()}});
+  const entry=readEntry('navigate');
+  expect(entry).toBeDefined();
+  expect(window.location.href.endsWith('/#live')).toBe(true);
+  expect(marker.isConnected).toBe(false);
+  return entry;
+}
+
+it.each(['reload','back_forward','prerender',undefined])('rejects a stale document marker on %s',type=>{
+  window.history.replaceState(null,'','/enter');
+  document.head.insertAdjacentHTML('beforeend','<meta name="gar-entry" content="once">');
+  expect(readEntry(type)).toBeUndefined();
+  expect(readEntry('navigate')).toBeUndefined();
+});
+
+it('recovers the owned confirmation before considering a new admission',async()=>{
+  const fetcher=mockBackend();
+  render(<App mode="live-enabled" entry={takeEntry()}/>);
+  await screen.findByText('Ожидается решение оператора');
+  expect(mutations(fetcher)).toHaveLength(0);
+});
+
+it.each(['busy','unavailable'])('does not bootstrap on %s after the click',async availability=>{
+  const fetcher=vi.fn(async(path:string,_options?:RequestInit)=>{
+    if(path.includes('/runs/success.json'))return Response.json(success);
+    if(path==='/api/status')return Response.json({kind:'status',version:'live.v1',provider:session.provider,
+      availability,model_status:'ready',server_time:time});
+    return Response.json({code:'SESSION_REQUIRED'},{status:401});
+  });
+  vi.stubGlobal('fetch',fetcher);
+  render(<App mode="live-enabled" entry={takeEntry()}/>);
+  await screen.findByRole('alert');
+  expect(mutations(fetcher)).toHaveLength(0);
+  fireEvent.click(screen.getByText('К началу'));
+  await screen.findByText('Посмотреть пример');
+});
+
+it('allows recorded playback when the session is known but its snapshot cannot be read', async()=>{
+  const fetcher=vi.fn(async(path:string,_options?:RequestInit)=>{
+    if(path.includes('/runs/success.json'))return Response.json(success);
+    if(path==='/api/session')return Response.json(session);
+    throw Error('connection lost');
+  });
+  vi.stubGlobal('fetch',fetcher);
+  render(<App mode="live-enabled" entry={takeEntry()}/>);
+  await screen.findByText('Восстанавливаем связь…');
+  fireEvent.click(screen.getByText('К началу'));
+  fireEvent.click(await screen.findByText('Посмотреть пример'));
+  await screen.findByText('Далее');
+  expect(mutations(fetcher)).toHaveLength(0);
+});
+
+it('does not prepare after leaving during the initial read',async()=>{
+  let finish!:(r:Response)=>void;
+  const fetcher=vi.fn(async(path:string,_options?:RequestInit)=>{
+    if(path.includes('/runs/success.json'))return Response.json(success);
+    if(path==='/api/status')return Response.json({kind:'status',version:'live.v1',provider:session.provider,
+      availability:'available',model_status:'ready',server_time:time});
+    return new Promise<Response>(resolve=>{finish=resolve;});
+  });
+  vi.stubGlobal('fetch',fetcher);
+  const signal=takeEntry()!()!;
+  const pending=prepareEntry(signal);
+  await waitFor(()=>expect(finish).toBeDefined());
+  window.dispatchEvent(new Event('pagehide'));
+  finish(Response.json({code:'SESSION_REQUIRED'},{status:401}));
+  await expect(pending).rejects.toMatchObject({name:'AbortError'});
+  expect(mutations(fetcher)).toHaveLength(0);
 });

@@ -85,14 +85,56 @@ export async function request(path:string, body?:Record<string,unknown>) {
 export function command(path:string, command:string, fields:Record<string,unknown>={}):{path:string;body:Record<string,unknown>} {
   return {path,body:{command,command_id:crypto.randomUUID(),...fields}};
 }
+async function readSession(){
+  try{return sessionSchema.parse(await request('/api/session'));}
+  catch(error){if(!(error instanceof ApiError)||error.code!=='SESSION_REQUIRED')throw error;}
+}
+async function bootstrap(){
+  const cmd=command('/api/session/bootstrap','bootstrap');
+  await request(cmd.path,cmd.body);
+  return sessionSchema.parse(await request('/api/session'));
+}
 export async function ensureSession():Promise<Session> {
   if(!navigator.locks)throw new ApiError('BROWSER_LOCK_UNAVAILABLE');
-  return navigator.locks.request('gar-session-bootstrap',async()=>{
-    try{return sessionSchema.parse(await request('/api/session'));}
-    catch(error){if(!(error instanceof ApiError)||error.code!=='SESSION_REQUIRED')throw error;}
-    const cmd=command('/api/session/bootstrap','bootstrap');
+  return navigator.locks.request('gar-session-bootstrap',async()=>await readSession()??bootstrap());
+}
+
+// Only the public simulator's POST document can supply this transient hint.
+// Neither the history entry nor a URL carries the action.
+export function readEntry(navigationType:string|undefined){
+  const marker=document.head.querySelector('meta[name="gar-entry"][content="once"]');
+  if(!marker)return;
+  marker.remove();
+  if(location.pathname!=='/enter'||window.top!==window)return;
+  history.replaceState({garScreen:'live'},'','/#live');
+  if(navigationType!=='navigate')return;
+  let pending=true;
+  const lifetime=new AbortController();
+  window.addEventListener('pagehide',()=>lifetime.abort(),{once:true});
+  return ()=>{
+    if(!pending||lifetime.signal.aborted)return;
+    pending=false;
+    return lifetime.signal;
+  };
+}
+export type Entry = ReturnType<typeof readEntry>;
+
+export async function prepareEntry(signal:AbortSignal){
+  if(!navigator.locks)throw new ApiError('BROWSER_LOCK_UNAVAILABLE');
+  await navigator.locks.request('gar-session-bootstrap',async()=>{
+    const owned=await readSession();
+    if(owned?.reservation||owned?.current_run_id)return;
+    const status=statusSchema.parse(await request('/api/status'));
+    if(status.provider?.kind!=='simulator')throw new ApiError('LIVE_UNAVAILABLE');
+    if(status.availability!=='available')throw new ApiError(status.availability==='busy'?'LIVE_BUSY':'LIVE_UNAVAILABLE');
+    signal.throwIfAborted();
+    const session=owned??await bootstrap();
+    if(session.reservation||session.current_run_id)return;
+    if(session.provider?.kind!=='simulator'||session.input_policy?.profile!=='preset-only')
+      throw new ApiError('LIVE_UNAVAILABLE');
+    signal.throwIfAborted();
+    const cmd=command('/api/sessions','prepare');
     await request(cmd.path,cmd.body);
-    return sessionSchema.parse(await request('/api/session'));
   });
 }
 export function mergeEvents(previous:LiveEvent[], page:unknown, runId:string):LiveEvent[] {

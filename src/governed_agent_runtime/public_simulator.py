@@ -1,12 +1,14 @@
 """Finite, preset-only synthetic PoC. No provider or host-management switches."""
 
 import argparse
+import asyncio
+import re
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from starlette.responses import JSONResponse
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from governed_agent_runtime.live_dialogue import DialogueService, DialogueSimulator
 from governed_agent_runtime.live_http import create_app
@@ -24,11 +26,49 @@ def https_origin(value):
 class PublicSimulator(DialogueService):
     cookie_name = 'gar_public_simulator'
 
-    def __init__(self, root, evidence):
+    def __init__(self, root, evidence, *, site_origin=None):
+        self.site_origin = site_origin
+        self.entry_ids = set()
         self.admission_deadline = time.monotonic() + 3600
         super().__init__(root, evidence, provider=DialogueSimulator(), input_profile='preset-only',
                          max_preparations=20, preparation_seconds=30, inference_seconds=30,
                          ready_seconds=120, confirmation_seconds=120)
+
+    async def enter(self, request):
+        """One document hint per click. No session access or API credentials."""
+        headers = request.headers
+        no_store = {'Cache-Control': 'no-store'}
+        fallback = RedirectResponse('/#live', status_code=303, headers=no_store)
+        if (not self.site_origin or len(headers.getlist('host')) != 1
+                or headers.getlist('origin') != [self.site_origin]
+                or headers.getlist('sec-fetch-mode') != ['navigate']
+                or headers.getlist('sec-fetch-dest') != ['document']):
+            return JSONResponse({'code': 'ORIGIN_REJECTED'}, 403, headers=no_store)
+        if headers.getlist('sec-fetch-user') != ['?1']:
+            return fallback
+        if (request.url.query or headers.getlist('content-type') !=
+                ['application/x-www-form-urlencoded']):
+            return JSONResponse({'code': 'INVALID_REQUEST'}, 400, headers=no_store)
+        raw = bytearray()
+        try:
+            async with asyncio.timeout(5):
+                async for chunk in request.stream():
+                    if len(raw) + len(chunk) > 43:
+                        return JSONResponse({'code': 'REQUEST_TOO_LARGE'}, 413, headers=no_store)
+                    raw.extend(chunk)
+        except TimeoutError:
+            return JSONResponse({'code': 'REQUEST_TIMEOUT'}, 408, headers=no_store)
+        if not re.fullmatch(rb'intent=[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-'
+                            rb'[89ab][a-f0-9]{3}-[a-f0-9]{12}', raw):
+            return JSONResponse({'code': 'INVALID_REQUEST'}, 400, headers=no_store)
+        # Single worker. No await between lookup and insertion, no ID eviction.
+        click = bytes(raw[7:])
+        if click in self.entry_ids or len(self.entry_ids) >= 512:
+            return fallback
+        self.entry_ids.add(click)
+        html = (self.root / 'ui/dist/index.html').read_text(encoding='utf-8')
+        return HTMLResponse(html.replace('<head>', '<head><meta name="gar-entry" content="once">',
+                                         1), headers=no_store)
 
     def status(self):
         result = super().status()
@@ -108,7 +148,7 @@ class PublicBoundary:
 def create_public_simulator(root, evidence, origin, site_origin):
     if not https_origin(origin) or not https_origin(site_origin):
         raise ValueError('Exact HTTPS origins are required')
-    service = PublicSimulator(root, evidence)
+    service = PublicSimulator(root, evidence, site_origin=site_origin)
     try:
         return PublicBoundary(create_app(service, origin, _public_profile=True), service,
                               origin, site_origin)

@@ -96,7 +96,7 @@ it('external availability never bootstraps a session or navigates away from a sa
   expect(fetcher.mock.calls.every(([path])=>!String(path).includes('/api/'))).toBe(true);
 });
 
-it('groups the external link with replay and keeps the simulator notice below the actions', async () => {
+it('groups the same-tab entry form with replay and keeps the simulator notice below the actions', async () => {
   vi.useFakeTimers();
   window.history.replaceState(null, '', '/#live');
   let availability = 'available';
@@ -117,14 +117,20 @@ it('groups the external link with replay and keeps the simulator notice below th
   const replay = screen.getByRole('button', {name: 'Посмотреть пример'});
   expect(screen.queryByText('Выберите режим')).toBeNull();
   await tick(15000);
-  const link = screen.getByRole('link', {name: 'Живой режим'});
+  const link = screen.getByRole('button', {name: 'Живой режим'});
   const actions = replay.parentElement!;
   expect(actions).toContainElement(link);
   expect(actions.previousElementSibling).toHaveTextContent('Выберите режим');
   expect(actions.nextElementSibling).toHaveTextContent('без вызова LLM');
-  expect(link).toHaveAttribute('target', '_blank');
-  expect(link).toHaveAttribute('rel', 'noopener noreferrer');
-  expect(link).toHaveAttribute('href', 'https://demo.example/#live');
+  const form = link.closest('form')!;
+  expect(form.method).toBe('post');
+  expect(form.target).toBe('_self');
+  expect(form.action).toBe('https://demo.example/enter');
+  expect(fireEvent.submit(form)).toBe(true);
+  const intent = new FormData(form).get('intent');
+  expect(intent).toMatch(/^[a-f0-9-]{36}$/);
+  expect(fireEvent.submit(form)).toBe(false);
+  expect(new FormData(form).get('intent')).toBe(intent);
   availability = 'busy';
   await tick(15000);
   expect(screen.queryByText('Выберите режим')).toBeNull();

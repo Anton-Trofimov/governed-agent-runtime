@@ -3,6 +3,32 @@
 Non-normative handoff. Specifications and recorded evidence remain authoritative.
 This file is not model-visible operational evidence.
 
+## BC-015 single-click simulator candidate — 2026-12-31
+
+Local changes on PR #18 merge `0d7001339c0db34dc41656fab36d6923299dfc68`.
+The [current entry contract](../specs/bounded-changes/bc-015-public-simulator.md#direct-workspace-entry)
+supersedes the earlier separate-tab interaction described below. A same-tab
+document POST carries a click ID. The workspace restores owned work first.
+New work requires the ordinary protected simulator admission command. The
+user selects a preset and confirms actions separately.
+
+Local checks passed for 425 Python tests, 124 UI tests, Ruff, type checking,
+production build, recorded export and whitespace. Headless Chrome exercised
+two distinct loopback HTTPS sites at 1440 × 1000 and emulated 390 × 844.
+Each run had no POST before the click, one bootstrap, one preparation and no
+additional preparation on reload or history return. Selecting recovery and
+approving three actions completed one synthetic rollback in each run.
+This covers neither external routing nor actual inference.
+
+The previous flash came from treating SESSION_REQUIRED as a lost connection
+while waiting for anonymous status. The workspace now retains its last
+confirmed state during that read. The separate public availability observer
+still waits for two successes. Chrome completed the second reply about 15.1 s
+after navigation locally. Simulated 2.5 s replies reproduced 20 s total.
+External latency is unmeasured. Hysteresis, backoff and provider policy remain
+unchanged. Check navigation metadata and cookie behavior on the intended
+transport before accepting a deployment.
+
 ## BC-015 direct workspace entry — 2026-12-24
 
 Local UI candidate based on `ef6f7f18ecf37f79633c5498fed3714596988e09`.

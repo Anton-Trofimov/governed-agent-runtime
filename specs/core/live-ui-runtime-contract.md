@@ -25,7 +25,7 @@ in the session lookup. For the loopback HTTP profile only, Secure is false;
 non-loopback access is rejected, not enabled by changing this flag. A future
 HTTPS deployment must review Secure cookies and the complete public boundary.
 
-Require the configured exact Host (including port). All POST routes, including
+Require the configured exact Host (including port). All API POST routes, including
 bootstrap, require the exact same-origin Origin, application/json and
 `X-GAR-Request: live.v1`; reject absent/null/foreign Origin. Reject cross-site
 Fetch Metadata where present. Do not enable CORS or trust forwarded headers.
@@ -33,6 +33,11 @@ The custom header is a request-shape check, not a credential. GET routes are
 read-only; private responses use Cache-Control: no-store. Render goals/model
 text as text, never executable HTML. This is a local session design, not public
 authentication or protection from a malicious process on the same machine.
+
+The public simulator's [BC-015 document navigation](../bounded-changes/bc-015-public-simulator.md#direct-workspace-entry)
+is separate from these API routes. It cannot create a session or change an
+owned reservation. Its single-use hint permits the workspace to request
+admission through the same protected API after checking for existing work.
 
 Bootstrap first establishes an idle session without reserving a slot or touching
 the provider. UI serializes bootstrap across same-origin tabs with a browser

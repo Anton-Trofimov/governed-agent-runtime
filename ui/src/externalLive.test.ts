@@ -14,6 +14,21 @@ it.each(['http://demo.example','https://demo.example/path','https://user:pass@de
 });
 
 const reply=(availability='available')=>new Response(JSON.stringify({availability,provider:'simulator'}));
+it('waits 15 seconds after the first success plus both response times on a cold page',async()=>{
+  vi.useFakeTimers();
+  const fetcher=vi.spyOn(globalThis,'fetch').mockImplementation(()=>
+    new Promise<Response>(resolve=>setTimeout(()=>resolve(reply()),2500)));
+  const publish=vi.fn();
+  const stop=observeAvailability('https://demo.example',publish);
+  await vi.advanceTimersByTimeAsync(17499);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(publish).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(publish).toHaveBeenCalledExactlyOnceWith('available');
+  stop();
+});
 it('keeps confirmed availability over two failures, backs off, and requires two recovery replies',async()=>{
   vi.useFakeTimers();
   const fetcher=vi.spyOn(globalThis,'fetch').mockImplementation(async()=>reply());

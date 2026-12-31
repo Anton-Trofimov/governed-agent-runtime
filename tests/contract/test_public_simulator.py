@@ -240,3 +240,42 @@ def test_body_read_deadline_before_any_session(public, monkeypatch):
     assert response.status_code == 408
     assert deadlines == [5]
     assert not app.service.sessions
+
+
+def test_entry_is_a_single_use_document_only(public, tmp_path):
+    app, client = public
+    app.service.root = tmp_path
+    ui = tmp_path / 'ui/dist'
+    ui.mkdir(parents=True)
+    (ui / 'index.html').write_text('<html><head></head><body></body></html>')
+    headers = {'Origin': 'https://site.example', 'Sec-Fetch-Mode': 'navigate',
+               'Sec-Fetch-Dest': 'document', 'Sec-Fetch-User': '?1',
+               'Content-Type': 'application/x-www-form-urlencoded'}
+    body = 'intent=' + str(uuid4())
+
+    def enter(data=body, **changes):
+        return client.post('/enter', headers={**headers, **changes}, content=data,
+                           follow_redirects=False)
+
+    for name, value in [('Origin', 'https://foreign.example'), ('Origin', 'null'),
+                        ('Sec-Fetch-Mode', 'cors'), ('Sec-Fetch-Dest', 'iframe'),
+                        ('Content-Type', 'text/plain'), ('Host', 'other.example')]:
+        assert enter(**{name: value}).status_code in (400, 403)
+    assert enter(**{'Sec-Fetch-User': '?0'}).status_code == 303
+    for invalid in [body + '&cmd=prepare', body * 2, 'intent=bad', body.upper()]:
+        assert enter(invalid).status_code in (400, 413)
+    repeated = [*headers.items(), ('Origin', 'https://site.example')]
+    assert client.post('/enter', headers=repeated, content=body).status_code == 403
+    response = enter()
+    assert response.status_code == 200 and 'name="gar-entry"' in response.text
+    assert body[7:] not in response.text
+    assert response.headers['cache-control'] == 'no-store'
+    assert response.headers['x-frame-options'] == 'DENY'
+    assert 'access-control-allow-origin' not in response.headers
+    assert 'set-cookie' not in response.headers
+    replay = enter()
+    assert replay.status_code == 303 and replay.headers['location'] == '/#live'
+    assert not app.service.sessions and app.service.slot is None
+    assert client.get('/enter').status_code in (404, 405)
+    app.service.entry_ids.update(str(uuid4()) for _ in range(512))
+    assert enter('intent=' + str(uuid4())).status_code == 303

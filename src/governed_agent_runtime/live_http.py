@@ -143,6 +143,8 @@ def create_app(service, origin="http://127.0.0.1:8000", *, _public_profile=False
         ("/api/dialogue", ["POST"]), ("/api/sessions", ["POST"]), ("/api/runs", ["POST"]),
         ("/api/runs/{run_id}", ["GET"]), ("/api/runs/{run_id}/events", ["GET"]),
         ("/api/runs/{run_id}/decisions", ["POST"]), ("/api/runs/{run_id}/stop", ["POST"])]]
+    if _public_profile:
+        routes.append(Route("/enter", service.enter, methods=["POST"]))
     if getattr(service, "owner_control", False):
         routes.append(Route("/api/admin/admissions", endpoint, methods=["GET", "POST"]))
     if (service.root / "ui/dist/index.html").exists():
